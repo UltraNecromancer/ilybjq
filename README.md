@@ -1,0 +1,211 @@
+> 📈 **free trading signals — daily picks** — [subscribe here](https://194-242-56-10.sslip.io/m/gh)
+
+# cuwan
+
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
+[![CI](https://github.com/sgnd/cuwan/actions/workflows/ci.yml/badge.svg)](https://github.com/sgnd/cuwan/actions/workflows/ci.yml)
+
+**A single local command line for your grid trading bots on crypto exchanges. For you and your AI agent.**
+
+A grid bot places buy and sell orders at fixed price levels and refills each side as the price moves. Hosted services run these bots for you and hold your exchange keys. cuwan runs them on your own machine instead, and both you and an AI agent (Claude Code, Codex, Cursor, your own bot) can drive it:
+
+- **Your keys stay in one encrypted file** under `~/.cuwan`, sealed with a key kept in the macOS keychain or the Linux Secret Service. cuwan prints `[secret:NAME]` and `[hidden]`, never a value. [SECURITY.md](SECURITY.md) explains what each key store protects.
+- **Look before you trade.** `cuwan run start NAME --dry-run` shows every grid level before the exchange's rounding and minimums, and sends nothing.
+- **A live start requires a person's confirmation,** entered in a window on macOS and at the terminal on Linux (limits in [SECURITY.md](SECURITY.md)). cuwan refuses a key that can withdraw and caps leverage at 20x. While `run start` is running, cuwan checks every 5 seconds and closes the bot's own position before the liquidation price; this close cannot be disabled. A fast move can get past it.
+- **Human-readable text for you, JSON for an agent** (`CUWAN_AGENT=1`, or output that is not a terminal).
+- **A single file to install,** with no cloud runtime. cuwan is not a thin client for [efolusi.com](https://efolusi.com).
+
+It is built like [komando](https://github.com/sgnd/komando): one static binary for macOS and Linux, a sealed local store, and secrets referred to as `secret:NAME`. Windows: Coming soon. The whole CLI is about 5,300 lines of Go, small enough to read in an afternoon.
+
+## Status
+
+Since v1.0.0, cuwan has been stable: its commands, flags, JSON output and store format change only in a new major version.
+
+cuwan is a tool. It does not give trading advice and never holds your funds. A grid bot can lose money. The guards limit some losses but do not prevent them; if a close fails, the bot halts and tells you.
+
+| Part | State |
+|---|---|
+| Binance spot and USD-M futures | Live and testnet |
+| Hyperliquid perps | Testnet. Mainnet: Coming soon |
+| macOS and Linux, amd64 and arm64 | An archive in every release, with signed checksums |
+| Windows | Coming soon (it needs a Windows key store; cuwan never falls back to a key file) |
+| Web app and iPhone and iPad app (free for bots on your own computer); hosted bots (paid) | Coming soon |
+
+## Install
+
+Starting with v1.0.0, one line installs cuwan on macOS and Linux (amd64 and arm64):
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/sgnd/cuwan/main/install.sh | sh
+```
+
+With Homebrew, on macOS or Linux:
+
+```bash
+brew install sgnd/tap/cuwan
+```
+
+The formula installs the same release archive and verifies it against the SHA-256 from the release's signed `checksums.txt`; update with `brew upgrade cuwan`.
+
+[`install.sh`](install.sh) verifies the release's signature and the archive's checksum before installing anything, and refuses on any mismatch; for that it needs OpenSSL 3 or perl, and `sha256sum` or `shasum`. It looks up the newest release's tag once and takes every file from that tag. It installs to `/usr/local/bin` when you can write there, otherwise to `~/.local/bin`, and
+never runs `sudo`. Set `CUWAN_INSTALL_DIR` for another folder and
+`CUWAN_VERSION=v1.0.0` for one version. To check a download by hand, see
+[SECURITY.md](SECURITY.md#check-a-release).
+
+To build from source instead:
+
+```bash
+git clone https://github.com/sgnd/cuwan.git
+cd cuwan && make build
+./bin/cuwan version
+```
+
+## First commands
+
+```bash
+cuwan doctor                              # check the store, the key store and each exchange's clock (after the first write)
+printf '%s' "$API_KEY:$API_SECRET" | cuwan secret set binance-main
+cuwan exchange add binance --venue binance --market usdm --secret binance-main --live
+cuwan exchange test binance               # the key must not be able to withdraw
+cuwan bot add btc-grid --exchange binance --symbol BTCUSDT \
+  --lower 90000 --upper 110000 --levels 10 --order-size 0.001 --leverage 3
+cuwan run start btc-grid --dry-run        # the grid before the exchange's rounding, nothing sent
+cuwan run start btc-grid                  # asks you, then runs in the foreground
+cuwan orders binance --symbol BTCUSDT     # the open orders, or "no open orders on BTCUSDT"
+```
+
+On Binance, cuwan signs each request with the venue's time, read on its
+first signed request. A request the venue refuses because its time is off (code -1021) is
+sent once more after cuwan reads the venue's time again; nothing else is
+sent twice. `cuwan doctor` shows how far each exchange's clock is from this
+computer's.
+
+A live bot keeps its grid full: each filled order gets one counter order.
+When the price leaves the range, `--on-exit pause` (the default) cancels
+the grid, keeps the position and places the grid again when the price is
+back; `stop` flattens and stops; `trail` moves the range. On spot, `trail`
+moves the range down by one range width at most: a move further down sells
+back what the bot bought and stops it. `--take-profit` and `--stop-loss`
+flatten and stop. cuwan checks them against the last price while it runs;
+they are not orders on the exchange.
+
+Ctrl-C (SIGINT), a closed terminal (SIGHUP) or SIGTERM ends a live run,
+also while `cuwan run start` still places the grid or resumes: cuwan
+cancels the bot's orders first, where the exchange answers within 30
+seconds, marks the bot halted and leaves the position open. The alert names
+any order it could not cancel. Run `cuwan run stop NAME` before you start
+it again; `--flatten` also closes the bot's own position. A spot bot that
+sold more than it bought has nothing to sell back: `--flatten` cancels its
+orders, marks it stopped and says how much it sold, and never buys back by
+itself. `cuwan run stop`
+ends a running loop with SIGTERM, also while `cuwan run start` still places
+the grid or resumes, then cancels what is left and marks the bot stopped.
+When the process dies without SIGINT, SIGHUP or SIGTERM (`kill -9`, SIGQUIT
+from `Ctrl-\`, a crash, a power loss), its orders stay on the exchange,
+and `cuwan run start` resumes the same run by client order ID. A grid
+that cannot be placed, a resume that fails, or an audit entry that cannot
+be written once orders are on the exchange, halts the bot as a signal
+does. When the cuwan folder cannot
+be written, a halt still sends every cancel, and so does `cuwan run stop`
+when it can open the folder but its saves fail (a full disk, say). Neither
+can record the cancels, the halt or the stop: cuwan names the orders it
+cancelled and those it did not, `cuwan run status` may still show the bot
+running, and you check its orders and position on the exchange. `--flatten`
+then leaves the position open, because cuwan records a close order before
+it sends it. When the folder cannot be opened for writing at all (a file
+system mounted read-only, say), `cuwan run stop` sends nothing: cancel the
+bot's orders on the exchange's site or app. The table in [SECURITY.md](SECURITY.md#what-ends-a-live-loop)
+lists every way a loop ends and what each leaves on the exchange.
+
+## Safety
+
+- `run start`, `run stop`, `bot rm` and `secret rm` ask you every time; no
+  flag skips the question. An agent that sets `CUWAN_AGENT=1` gets
+  NEEDS_PERSON with the command and the question to hand to you.
+- The start question shows every setting of the bot and checks that
+  nothing changed before it starts: LIVE or testnet, the exchange, the
+  symbol, spot or futures with its leverage, the range and levels, the
+  order size and the most the grid can spend, take-profit, stop-loss and
+  the range exit. If the bot, its exchange or the exchange's key changed
+  after you said yes, cuwan starts nothing. `run stop` checks the same,
+  and `bot edit`, `bot rm` and `secret set` of its key are refused while
+  a bot is starting, running or stopping. Details:
+  [SECURITY.md](SECURITY.md#what-the-question-shows).
+- On macOS the question is a window, which an AI agent in a terminal
+  cannot answer, unless the app the agent runs in has the Accessibility
+  permission or the agent controls the screen. The window guards cuwan's
+  own program only: a program that runs as you can build its own cuwan,
+  and then the keychain window is the last stop. Every cuwan command that opens the store reads the key,
+  `bot list` as much as `run start`, and its keychain window looks the
+  same. Allow a keychain window only for a command you started yourself.
+- On Linux you type the yes at the terminal. An agent that runs as the
+  same user can give that yes and can read the store key, so run agents
+  as another user or in a container when that matters.
+- The window is shown at the Mac's own screen only. Over SSH there is no
+  yes, also for `run stop`. To stop a bot from afar, first turn off or
+  delete its API key on the exchange's own site or app, so it can place no
+  new order, then cancel its orders there; a futures position stays open
+  until you close it there. With its key turned off, cuwan cannot cancel
+  anything itself: the loop at the Mac halts after six failed steps, and
+  `cuwan run stop` fails, so the bot stays halted and cannot be started or
+  removed. To clear it at the Mac, turn the key on
+  again, or store a new key of the same account under the same name with
+  `cuwan secret set` (it asks you, and says what changes), then run
+  `cuwan run stop NAME`. The bot does not resume on the new key, and
+  `run stop --flatten` is refused for it: close a futures position on the
+  exchange.
+- An exchange says where it trades: `--live` or `--testnet`. A bot on a
+  futures exchange needs `bot add --leverage`, a whole number from 1 to 20.
+- cuwan refuses a key that can withdraw or transfer funds.
+- Leverage is capped at 20x.
+- The preventive close runs only while `cuwan run start` runs. Every 5
+  seconds it reads the venue's mark price and closes the bot's own
+  position once the mark has gone 95% of the way from entry to the
+  liquidation price, or comes within 0.2% of entry of it, whichever comes
+  first: the venue's own liquidation price, or a bound that assumes the
+  largest maintenance margin. It runs before every other rule and cannot be turned
+  off. A fast move can pass it between two checks, and once the loop has
+  ended nothing watches the position. Spot bots stop and sell back 5% below
+  their range.
+
+| Position | Entry | Venue liquidation | Leverage | Closes at mark |
+|---|---|---|---|---|
+| Long | 100 | 96 | 20x | 96.2 |
+| Long | 100 | none given | 20x | 97.7 |
+| Short | 100 | 104 | 20x | 103.8 |
+| Short | 100 | none given | 10x | 104.75 |
+| Grid long filled at 95 | 95 | none given | 20x | 92.815 |
+
+The formula and every case are in [docs/design/guard.md](docs/design/guard.md).
+
+## Agents
+
+Set `CUWAN_AGENT=1`. Start with `cuwan guide` and `cuwan schema`. The
+audit log marks a command as an agent's only by `CUWAN_AGENT`; output that
+is not a terminal is JSON too, but is not marked.
+`cuwan guide install` adds the skill for Claude Code, Codex, Cursor and
+Gemini CLI. Secrets print
+as `[hidden]` / `[secret:NAME]`. See [AGENTS.md](AGENTS.md) and
+[skills/cuwan/SKILL.md](skills/cuwan/SKILL.md).
+
+## License
+
+cuwan is free and open source under the
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). You can use it
+for any purpose, at home or at work. If you change cuwan and give it to
+others, or let them use it over a network, you must share the source code
+of your version under the same license.
+
+Want to build cuwan into a closed-source product, or does your company
+not allow AGPL software? A [commercial license](COMMERCIAL_LICENSE.md) is
+available. Contributors sign a short
+[Contributor License Agreement](CLA.md) in each pull request.
+
+© Sugeng Agung Suganda
+
+
+---
+
+### 📡 Follow
+
+free trading signals — daily picks → https://194-242-56-10.sslip.io/m/gh
